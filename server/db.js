@@ -139,6 +139,46 @@ CREATE TABLE IF NOT EXISTS reminder_log (
   PRIMARY KEY (user_id, period)
 );
 
+-- Email capture (forwarded bills and receipts)
+ALTER TABLE users  ADD COLUMN IF NOT EXISTS inbound_token TEXT;
+ALTER TABLE users  ADD COLUMN IF NOT EXISTS own_addresses TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_inbound ON users (inbound_token) WHERE inbound_token IS NOT NULL;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'manual';
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS invoice_hash TEXT;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS receipt_hash TEXT;
+
+CREATE TABLE IF NOT EXISTS email_senders (
+  id            SERIAL PRIMARY KEY,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  pattern       TEXT NOT NULL,
+  label         TEXT NOT NULL DEFAULT '',
+  recurring_id  INTEGER REFERENCES recurring_items(id) ON DELETE SET NULL,
+  active        INTEGER NOT NULL DEFAULT 1,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_email_senders_user ON email_senders (user_id);
+
+CREATE TABLE IF NOT EXISTS inbound_emails (
+  id                SERIAL PRIMARY KEY,
+  user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_key       TEXT NOT NULL,
+  from_email        TEXT NOT NULL DEFAULT '',
+  sender_email      TEXT NOT NULL DEFAULT '',
+  subject           TEXT NOT NULL DEFAULT '',
+  received_at       TEXT NOT NULL,
+  outcome           TEXT NOT NULL DEFAULT 'processing',
+  detail            TEXT NOT NULL DEFAULT '',
+  claim_id          INTEGER REFERENCES claims(id) ON DELETE SET NULL,
+  verification_code TEXT,
+  verification_link TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_inbound_message ON inbound_emails (user_id, message_key);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT ''
+);
+
 -- Supabase exposes the public schema through its REST API. Row level security with
 -- no policies blocks that path; this server connects as the owner and is unaffected.
 ALTER TABLE companies       ENABLE ROW LEVEL SECURITY;
@@ -147,15 +187,17 @@ ALTER TABLE recurring_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE claims          ENABLE ROW LEVEL SECURITY;
 ALTER TABLE recurring_skips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE reminder_log    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_senders   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE inbound_emails  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_settings    ENABLE ROW LEVEL SECURITY;
 `;
 
 let ready;
-/** Creates tables on first use (once per server instance). */
-function init(seed) {
-  return (ready ||= (async () => {
-    await d().exec(SCHEMA);
-    if (seed) await seed();
-  })().catch((e) => { ready = null; throw e; }));
+let seeded;
+/** Creates tables on first use (once per server instance), then runs the seed once if given. */
+async function init(seed) {
+  await (ready ||= d().exec(SCHEMA).catch((e) => { ready = null; throw e; }));
+  if (seed) await (seeded ||= seed().catch((e) => { seeded = null; throw e; }));
 }
 
 module.exports = { q, one, tx, init };

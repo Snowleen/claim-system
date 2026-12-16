@@ -123,6 +123,7 @@
     claims: { title: 'My claims', render: pageClaims },
     monthly: { title: 'Monthly items', render: pageMonthly },
     calendar: { title: 'Calendar', render: pageCalendar },
+    email: { title: 'Email capture', render: pageEmail },
     approvals: { title: 'Approvals', render: pageApprovals, reviewer: true },
     admin: { title: 'Companies & users', render: pageAdmin, super: true },
     settings: { title: 'Settings', render: pageSettings },
@@ -130,7 +131,7 @@
 
   function renderNav() {
     const link = (k, label) => `<a href="#/${k}" data-route="${k}">${label}</a>`;
-    let html = link('dashboard', '📊 Dashboard') + link('claims', '🧾 My claims') + link('monthly', '🔁 Monthly items') + link('calendar', '📅 Calendar');
+    let html = link('dashboard', '📊 Dashboard') + link('claims', '🧾 My claims') + link('monthly', '🔁 Monthly items') + link('calendar', '📅 Calendar') + link('email', '📧 Email capture');
     if (isReviewer()) html += `<div class="sep">Admin</div>` + link('approvals', '✅ Approvals');
     if (isSuper()) html += link('admin', '🏢 Companies & users');
     html += `<div class="sep">Account</div>` + link('settings', '⚙️ Settings');
@@ -157,8 +158,9 @@
   }
   function attachments(c) {
     const a = [];
-    if (c.has_invoice) a.push(`<a href="/api/claims/${c.id}/file/invoice" target="_blank" rel="noopener" title="${esc(c.invoice_name)}">📄 Invoice</a>`);
-    if (c.has_receipt) a.push(`<a href="/api/claims/${c.id}/file/receipt" target="_blank" rel="noopener" title="${esc(c.receipt_name)}">🧾 Receipt</a>`);
+    const isEmailText = (n) => /\.txt$/i.test(n || '');
+    if (c.has_invoice) a.push(`<a href="/api/claims/${c.id}/file/invoice" target="_blank" rel="noopener" title="${esc(c.invoice_name)}">${isEmailText(c.invoice_name) ? '✉️ Email' : '📄 Invoice'}</a>`);
+    if (c.has_receipt) a.push(`<a href="/api/claims/${c.id}/file/receipt" target="_blank" rel="noopener" title="${esc(c.receipt_name)}">${isEmailText(c.receipt_name) ? '✉️ Email' : '🧾 Receipt'}</a>`);
     return a.length ? `<span class="att">${a.join('')}</span>` : '<span class="muted">–</span>';
   }
 
@@ -170,7 +172,7 @@
       <th>Attachments</th><th>Status</th>${opts.submittedCol !== false ? '<th>Submitted</th>' : ''}${opts.actions !== 'none' ? '<th></th>' : ''}</tr>`;
     const body = rows.map((c) => {
       const person = opts.person ? `<td>${esc(c.user_name || c.user_username)}<div class="sub">${esc(c.company_name && isSuper() ? c.company_name : c.user_username)}</div></td>` : '';
-      const title = `<td><b>${esc(c.title)}</b>${c.recurring_id ? ' <span class="badge grey" title="Monthly item">Monthly</span>' : ''}
+      const title = `<td><b>${esc(c.title)}</b>${c.recurring_id ? ' <span class="badge grey" title="Monthly item">Monthly</span>' : ''}${c.source === 'email' ? ' <span class="badge submitted" title="Filled from a forwarded email">📧 Email</span>' : ''}
         <div class="sub">${esc([c.category, c.expense_date && 'Spent ' + dateLabel(c.expense_date)].filter(Boolean).join(' · '))}</div>
         ${c.status === 'rejected' && c.review_note ? `<div class="sub" style="color:var(--red)">Rejected: ${esc(c.review_note)}</div>` : ''}
         ${c.status === 'approved' && c.reviewer_name ? `<div class="sub">Approved by ${esc(c.reviewer_name || c.reviewer_username)}</div>` : ''}</td>`;
@@ -658,12 +660,132 @@
     await load();
   }
 
+  // ---------------------------------------------------------------- Email capture
+  const OUTCOME = {
+    attached: ['approved', 'Attached'], created: ['approved', 'New claim'], duplicate: ['grey', 'Duplicate'],
+    skipped: ['pending', 'Skipped'], ignored: ['grey', 'Ignored'], verification: ['submitted', 'Gmail code'],
+    processing: ['grey', 'Processing'], error: ['rejected', 'Error'],
+  };
+  async function pageEmail(main) {
+    const load = async () => {
+      refresh = load;
+      const d = await api('GET', '/api/email/settings');
+      const v = d.verification;
+      const recent = v && Date.now() - new Date(v.received_at.replace(' ', 'T')).getTime() < 7 * 864e5;
+      main.innerHTML = `
+        <div class="page-head"><h1>Email capture</h1></div>
+        <div class="note">Forward bills and receipts to your personal claim address and they are attached to your claims automatically.
+          Your bills keep arriving in your normal inbox: you only add a forwarding rule in Gmail or Outlook.</div>
+        ${!d.configured ? `<div class="note warn">Email capture is not switched on yet. ${isSuper() ? 'Set it up under <a href="#/admin">Companies &amp; users → System settings</a>.' : 'Ask your administrator to set it up.'}</div>` : ''}
+        ${recent ? `<div class="note warn"><b>Gmail confirmation:</b> ${v.verification_code ? `code <b style="font-size:16px">${esc(v.verification_code)}</b>` : ''}
+          ${v.verification_link ? ` · <a href="${esc(v.verification_link)}" target="_blank" rel="noopener noreferrer">open the confirmation link</a>` : ''}
+          <div class="hint">Paste the code in Gmail → Settings → Forwarding, or open the link, to allow auto-forwarding.</div></div>` : ''}
+        <div class="grid-2">
+          <div class="panel">
+            <h2>1. Your claim address</h2>
+            ${d.address ? `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+                <input readonly value="${esc(d.address)}" data-addr style="margin:0;font-family:Consolas,monospace">
+                <button class="btn" data-copy>Copy</button></div>
+              <div class="actions" style="justify-content:flex-start"><button class="btn small" data-regen>Get a new address</button>
+              <span class="hint">Use this if the address leaks; the old one stops working.</span></div>`
+              : '<p class="muted">Not available until email capture is set up.</p>'}
+            <h2 style="margin-top:20px">Addresses you forward from by hand</h2>
+            <p class="hint">When you press Forward yourself, the email comes from your own mailbox. List those mailboxes here so the system looks inside for the original sender.
+              ${d.login_email ? `Your login email <b>${esc(d.login_email)}</b> is already included.` : ''}</p>
+            <form data-own style="display:flex;gap:8px"><input name="own_addresses" value="${esc(d.own_addresses)}" placeholder="me@gmail.com, me@company.com" style="margin:0">
+              <button class="btn" type="submit">Save</button></form>
+          </div>
+          <div class="panel">
+            <h2>2. Set up forwarding</h2>
+            <p><b>Gmail</b></p>
+            <ol style="margin-top:0;padding-left:18px;line-height:1.6">
+              <li>Settings ⚙️ → See all settings → <b>Forwarding and POP/IMAP</b> → Add a forwarding address → paste your claim address.</li>
+              <li>Gmail sends a confirmation code. It appears at the top of this page; paste it back in Gmail. You don't need to turn on "Forward a copy of incoming mail".</li>
+              <li>Search for the sender (e.g. <code>from:ebill@unifi.com.my</code>) → Show search options → <b>Create filter</b> → tick <b>Forward it to</b> your claim address.</li>
+            </ol>
+            <p><b>Outlook</b></p>
+            <ol style="margin-top:0;padding-left:18px;line-height:1.6">
+              <li>Settings → Mail → <b>Rules</b> → Add new rule.</li>
+              <li>Condition: <b>From</b> the sender. Action: <b>Redirect to</b> your claim address (keeps the original sender).</li>
+            </ol>
+            <p class="hint">Company mailboxes sometimes block forwarding to outside addresses. If nothing arrives, forward the email by hand instead.</p>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>3. Senders to watch</h2><button class="btn primary" data-add>+ Sender</button></div>
+          ${d.senders.length ? `<div class="table-wrap"><table><thead><tr><th>Sender</th><th>Name</th><th>What happens</th><th>Status</th><th></th></tr></thead><tbody>
+            ${d.senders.map((s) => `<tr><td><code>${esc(s.pattern)}</code></td><td>${esc(s.label) || '<span class="muted">–</span>'}</td>
+              <td>${s.recurring_id ? `Attach to monthly item <b>${esc(s.recurring_title || '')}</b>` : 'Create a new one-time claim'}</td>
+              <td>${s.active ? '<span class="badge approved">On</span>' : '<span class="badge grey">Off</span>'}</td>
+              <td><div class="actions"><button class="btn small" data-sact="edit" data-sid="${s.id}">Edit</button>
+                <button class="btn small" data-sact="toggle" data-sid="${s.id}">${s.active ? 'Turn off' : 'Turn on'}</button>
+                <button class="btn small danger" data-sact="delete" data-sid="${s.id}">Delete</button></div></td></tr>`).join('')}
+            </tbody></table></div>` : '<div class="empty">No senders yet. Add the addresses your bills and receipts come from, e.g. ebill@unifi.com.my or grab.com.</div>'}
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Recent emails received</h2><button class="btn small" data-reload>Refresh</button></div>
+          ${d.log.length ? `<div class="table-wrap"><table><thead><tr><th>Received</th><th>From</th><th>Subject</th><th>Result</th></tr></thead><tbody>
+            ${d.log.map((e) => { const [cls, label] = OUTCOME[e.outcome] || ['grey', e.outcome]; return `<tr>
+              <td class="nowrap">${esc(e.received_at.slice(0, 16))}</td>
+              <td>${esc(e.sender_email || e.from_email)}${e.sender_email && e.sender_email !== e.from_email ? `<div class="sub">via ${esc(e.from_email)}</div>` : ''}</td>
+              <td>${esc(e.subject)}</td>
+              <td><span class="badge ${cls}">${esc(label)}</span><div class="sub">${esc(e.detail)}</div></td></tr>`; }).join('')}
+            </tbody></table></div>` : '<div class="empty">Nothing received yet.</div>'}
+        </div>`;
+
+      const copy = $('[data-copy]', main);
+      if (copy) copy.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(d.address); } catch { $('[data-addr]', main).select(); document.execCommand('copy'); }
+        toast('Address copied');
+      });
+      const regen = $('[data-regen]', main);
+      if (regen) regen.addEventListener('click', async () => {
+        if (!(await confirmBox('New claim address', 'Your current claim address will stop working. You will need to update your Gmail/Outlook forwarding to the new one.', 'Get new address', true))) return;
+        try { await api('POST', '/api/email/regenerate'); toast('New address created'); load(); } catch (e) { fail(e); }
+      });
+      $('[data-own]', main).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try { await api('PUT', '/api/email/own-addresses', { own_addresses: e.target.own_addresses.value }); toast('Saved'); } catch (err) { fail(err); }
+      });
+      $('[data-add]', main).addEventListener('click', () => senderDialog(null, d.recurring));
+      $('[data-reload]', main).addEventListener('click', load);
+      main.querySelectorAll('[data-sact]').forEach((b) => b.addEventListener('click', async () => {
+        const s = d.senders.find((x) => x.id === Number(b.dataset.sid));
+        try {
+          if (b.dataset.sact === 'edit') return senderDialog(s, d.recurring);
+          if (b.dataset.sact === 'toggle') { await api('PUT', `/api/email/senders/${s.id}`, { ...s, active: !s.active }); return load(); }
+          if (await confirmBox('Remove sender', `Stop watching ${s.pattern}?`, 'Remove', true)) { await api('DELETE', `/api/email/senders/${s.id}`); load(); }
+        } catch (e) { fail(e); }
+      }));
+    };
+    await load();
+  }
+
+  function senderDialog(s, recurring) {
+    const body = `
+      <label>Sender email or domain<input name="pattern" required value="${esc(s ? s.pattern : '')}" placeholder="ebill@unifi.com.my  or  grab.com">
+        <span class="hint">A domain (grab.com) matches every address at that company.</span></label>
+      <label>Name <span class="hint">(used as the claim title for new claims)</span><input name="label" maxlength="150" value="${esc(s ? s.label : '')}" placeholder="e.g. Grab ride"></label>
+      <label>When an email arrives<select name="recurring_id">
+        <option value="">Create a new one-time claim</option>
+        ${recurring.filter((r) => r.active || (s && s.recurring_id === r.id)).map((r) => `<option value="${r.id}" ${s && s.recurring_id === r.id ? 'selected' : ''}>Attach to monthly item: ${esc(r.title)}</option>`).join('')}
+      </select>${recurring.length ? '' : '<span class="hint">Add monthly items first to link bills to them.</span>'}</label>`;
+    openModal(modalFrame(s ? 'Edit sender' : 'Watch a sender', body,
+      `<button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">${s ? 'Save' : 'Add'}</button>`),
+    async (form) => {
+      const data = { pattern: form.pattern.value, label: form.label.value, recurring_id: form.recurring_id.value || null, active: s ? s.active : true };
+      if (s) await api('PUT', `/api/email/senders/${s.id}`, data);
+      else await api('POST', '/api/email/senders', data);
+      modal.close(); toast(s ? 'Saved' : 'Sender added'); refresh();
+    });
+  }
+
   // ---------------------------------------------------------------- Superadmin
   const adm = { company_id: '' };
   async function pageAdmin(main) {
     const load = async () => {
       refresh = load;
-      const [companies, users] = await Promise.all([api('GET', '/api/admin/companies'), api('GET', '/api/admin/users?' + qs({ company_id: adm.company_id }))]);
+      const [companies, users, sys] = await Promise.all([api('GET', '/api/admin/companies'), api('GET', '/api/admin/users?' + qs({ company_id: adm.company_id })), api('GET', '/api/admin/system')]);
       state.companies = companies;
       main.innerHTML = `
         <div class="page-head"><h1>Companies & users</h1></div>
@@ -697,9 +819,38 @@
                 <button class="btn small" data-uact="toggle" data-uid="${u.id}">${u.active ? 'Disable' : 'Enable'}</button>
                 <button class="btn small danger" data-uact="delete" data-uid="${u.id}">Delete</button></div></td></tr>`).join('')}
           </tbody></table></div>` : '<div class="empty">No users here yet.</div>'}
-        </div>`;
+        </div>
+        <form class="panel" data-system>
+          <div class="panel-head"><h2>System settings: email capture</h2>
+            ${sys.configured ? '<span class="badge approved">On</span>' : '<span class="badge grey">Off</span>'}</div>
+          <p class="hint">Where users forward their bills. Fill in <b>one</b> of these. Each user then gets a personal address such as
+            <code>${esc(sys.example_address || 'c0123456789ab@claims.yourcompany.com')}</code>.</p>
+          <div class="row">
+            <label>Your own domain <span class="hint">(recommended)</span><input name="inbound_domain" value="${esc(sys.inbound_domain)}" placeholder="claims.yourcompany.com">
+              <span class="hint">Add this domain in Postmark as the inbound domain and point its MX record to <code>inbound.postmarkapp.com</code>.</span></label>
+            <label>Or a Postmark inbound address<input name="inbound_address" value="${esc(sys.inbound_address)}" placeholder="abc123@inbound.postmarkapp.com">
+              <span class="hint">From Postmark → your server → Inbound stream. Works without a domain.</span></label>
+          </div>
+          <label>Webhook URL for Postmark <span class="hint">(Inbound stream → Settings → Webhook. Keep it secret.)</span>
+            <div style="display:flex;gap:8px"><input readonly value="${esc(sys.webhook_url)}" data-hook style="margin:0;font-family:Consolas,monospace">
+              <button type="button" class="btn" data-copyhook>Copy</button><button type="button" class="btn danger" data-newsecret>New secret</button></div></label>
+          <button class="btn primary" type="submit">Save</button>
+        </form>`;
 
       $('[data-act-new-company]', main).addEventListener('click', () => companyDialog());
+      $('[data-system]', main).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try { await api('PUT', '/api/admin/system', { inbound_domain: e.target.inbound_domain.value, inbound_address: e.target.inbound_address.value }); toast('System settings saved'); load(); }
+        catch (err) { fail(err); }
+      });
+      $('[data-copyhook]', main).addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(sys.webhook_url); } catch { $('[data-hook]', main).select(); document.execCommand('copy'); }
+        toast('Webhook URL copied');
+      });
+      $('[data-newsecret]', main).addEventListener('click', async () => {
+        if (!(await confirmBox('New webhook secret', 'The current webhook URL stops working. Paste the new one into Postmark straight after.', 'Create new secret', true))) return;
+        try { await api('POST', '/api/admin/system/new-secret'); toast('New secret created: update Postmark'); load(); } catch (err) { fail(err); }
+      });
       const nu = $('[data-act-new-user]', main);
       if (nu) nu.addEventListener('click', () => userDialog(null, adm.company_id));
       $('[data-filter-company]', main).addEventListener('change', (e) => { adm.company_id = e.target.value; load(); });

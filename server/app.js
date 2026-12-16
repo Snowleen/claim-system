@@ -16,6 +16,7 @@ const { ymd, ym, nowStr, isYM, isYMD, isEmail, HttpError, str, money } = require
 const { ensureRecurringClaims } = require('./claims-core');
 const { runReminders, sendReminder, recipientOf } = require('./reminders');
 const { mailEnabled } = require('./mailer');
+const inbound = require('./inbound');
 
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
 
@@ -55,6 +56,8 @@ app.use((req, res, next) => {
   res.set('Referrer-Policy', 'same-origin');
   next();
 });
+// Email webhook first: it needs a bigger body limit than the rest of the API.
+inbound.mountWebhook(app);
 app.use(express.json({ limit: '200kb' }));
 app.use(cookieSession({
   name: 'claims.sid',
@@ -177,6 +180,8 @@ app.get('/api/cron/reminders', wrap(async (req, res) => {
   res.json(await runReminders());
 }));
 
+inbound.mountRoutes(app, { requireAuth, wrap });
+
 // ---------------------------------------------------------------------------
 // Monthly (recurring) items
 // ---------------------------------------------------------------------------
@@ -283,7 +288,7 @@ async function owned(req) {
   return c;
 }
 const claimOut = (c, u) => {
-  const { invoice_file, receipt_file, ...rest } = c;
+  const { invoice_file, receipt_file, invoice_hash, receipt_hash, ...rest } = c;
   return { ...rest, has_invoice: !!invoice_file, has_receipt: !!receipt_file, can_review: canReview(u, c), mine: c.user_id === u.id };
 };
 

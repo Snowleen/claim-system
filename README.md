@@ -31,6 +31,27 @@ Notes:
 - Uploads are limited to 4 MB per save (Vercel request limit). Photos are shrunk in the browser first.
 - Free Supabase projects pause after a week without activity; open the dashboard to resume.
 
+### 3. Email capture (optional): forwarded bills become claims
+Users forward bills and receipts from Gmail/Outlook to a personal claim address; matching emails
+attach their PDF to the right claim (or create a new one) and the amount is read when the email
+shows one (e.g. "Total RM 139.00").
+
+1. Create a free [Postmark](https://postmarkapp.com) account and a server. Open its **Inbound** stream.
+2. Choose how emails reach Postmark:
+   - **Your own domain (recommended):** pick a subdomain such as `claims.yourcompany.com`, add it as
+     the Inbound domain in Postmark, and add an **MX record** for it pointing to `inbound.postmarkapp.com`
+     (priority 10) at your DNS provider.
+   - **No domain:** use the inbound address Postmark shows, e.g. `abc123@inbound.postmarkapp.com`.
+3. In the claim system, log in as superadmin → **Companies & users → System settings: email capture**,
+   enter the domain (or the Postmark address), Save, and **copy the Webhook URL**.
+4. In Postmark → Inbound stream → Settings, paste that URL as the **Webhook URL**.
+5. Each user opens **Email capture**, copies their personal address, adds the senders to watch
+   (optionally linking each to a monthly item), and sets up a Gmail filter / Outlook rule to forward
+   those senders. Gmail's confirmation code appears at the top of the Email capture page.
+
+Notes: emails with attachments over about 3 MB in total cannot be accepted (Vercel request limit).
+Only senders on the user's list are processed; the claim address itself is a random, private token.
+
 ## Run locally
 
 ```
