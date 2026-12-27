@@ -139,6 +139,9 @@ CREATE TABLE IF NOT EXISTS reminder_log (
   PRIMARY KEY (user_id, period)
 );
 
+-- Most active accounts a company may have; NULL means no limit.
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS max_users INTEGER;
+
 -- Email capture (forwarded bills and receipts)
 ALTER TABLE users  ADD COLUMN IF NOT EXISTS inbound_token TEXT;
 ALTER TABLE users  ADD COLUMN IF NOT EXISTS own_addresses TEXT NOT NULL DEFAULT '';

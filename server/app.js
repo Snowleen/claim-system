@@ -530,9 +530,29 @@ app.get('/api/people', requireRole('admin', 'superadmin'), wrap(async (req, res)
 // ---------------------------------------------------------------------------
 const superOnly = requireRole('superadmin');
 
+/** User limit from a form: empty means no limit, otherwise a whole number from 1 to 100000. */
+function readMaxUsers(v) {
+  if (v === undefined || v === null || String(v).trim() === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 100000) throw new HttpError(400, 'User limit must be a whole number of 1 or more, or empty for no limit.');
+  return n;
+}
+
+const activeCount = async (companyId) =>
+  (await one('SELECT COUNT(*)::int AS n FROM users WHERE company_id = ? AND active = 1', [companyId])).n;
+
+/** Company admins may only add or re-enable accounts while the company is under its user limit. */
+async function requireSeat(companyId) {
+  const c = await one('SELECT max_users FROM companies WHERE id = ?', [companyId]);
+  if (c && c.max_users != null && (await activeCount(companyId)) >= c.max_users) {
+    throw new HttpError(409, `Your company has reached its limit of ${c.max_users} active users. Disable an account or ask the system administrator to raise the limit.`);
+  }
+}
+
 app.get('/api/admin/companies', superOnly, wrap(async (req, res) => {
   res.json(await q(`SELECT co.*,
       (SELECT COUNT(*)::int FROM users u WHERE u.company_id = co.id) AS user_count,
+      (SELECT COUNT(*)::int FROM users u WHERE u.company_id = co.id AND u.active = 1) AS active_count,
       (SELECT COUNT(*)::int FROM users u WHERE u.company_id = co.id AND u.role = 'admin') AS admin_count
       FROM companies co ORDER BY co.name`));
 }));
@@ -540,8 +560,9 @@ app.get('/api/admin/companies', superOnly, wrap(async (req, res) => {
 app.post('/api/admin/companies', superOnly, wrap(async (req, res) => {
   const name = str(req.body.name, 120);
   if (!name) throw new HttpError(400, 'Company name is required.');
+  const maxUsers = readMaxUsers(req.body.max_users);
   if (await one('SELECT 1 FROM companies WHERE lower(name) = lower(?)', [name])) throw new HttpError(409, 'A company with this name already exists.');
-  const r = await one('INSERT INTO companies (name, created_at) VALUES (?, ?) RETURNING id', [name, nowStr()]);
+  const r = await one('INSERT INTO companies (name, max_users, created_at) VALUES (?, ?, ?) RETURNING id', [name, maxUsers, nowStr()]);
   res.json({ id: r.id });
 }));
 
@@ -552,7 +573,8 @@ app.put('/api/admin/companies/:id', superOnly, wrap(async (req, res) => {
   const name = str(req.body.name, 120) || cur.name;
   if (await one('SELECT 1 FROM companies WHERE lower(name) = lower(?) AND id != ?', [name, id])) throw new HttpError(409, 'A company with this name already exists.');
   const active = req.body.active === undefined ? cur.active : req.body.active ? 1 : 0;
-  await q('UPDATE companies SET name = ?, active = ? WHERE id = ?', [name, active, id]);
+  const maxUsers = req.body.max_users === undefined ? cur.max_users : readMaxUsers(req.body.max_users);
+  await q('UPDATE companies SET name = ?, active = ?, max_users = ? WHERE id = ?', [name, active, maxUsers, id]);
   res.json({ ok: true });
 }));
 
@@ -614,6 +636,64 @@ app.put('/api/admin/users/:id', superOnly, wrap(async (req, res) => {
 
 app.delete('/api/admin/users/:id', superOnly, wrap(async (req, res) => {
   const u = await managedUser(req);
+  if (await one('SELECT 1 FROM claims WHERE user_id = ?', [u.id])) throw new HttpError(409, 'This user has claims. Disable the account instead of deleting it.');
+  await q('DELETE FROM users WHERE id = ?', [u.id]);
+  res.json({ ok: true });
+}));
+
+// ---------------------------------------------------------------------------
+// Company admins: manage the users of their own company, within its user limit.
+// They can add, edit, disable and delete accounts with role 'user'; admins stay with the superadmin.
+// ---------------------------------------------------------------------------
+const adminOnly = requireRole('admin');
+
+app.get('/api/team', adminOnly, wrap(async (req, res) => {
+  const cid = req.user.company_id;
+  const company = await one('SELECT id, name, max_users FROM companies WHERE id = ?', [cid]);
+  const users = await q(`SELECT u.id, u.username, u.name, u.role, u.active, u.created_at,
+      (SELECT COUNT(*)::int FROM claims cl WHERE cl.user_id = u.id) AS claim_count
+      FROM users u WHERE u.company_id = ? ORDER BY u.role, u.name, u.username`, [cid]);
+  res.json({ company: { ...company, active_count: await activeCount(cid) }, users });
+}));
+
+async function teamMember(req) {
+  const u = await one(`SELECT * FROM users WHERE id = ? AND company_id = ? AND role = 'user'`, [Number(req.params.id) || 0, req.user.company_id]);
+  if (!u) throw new HttpError(404, 'User not found, or you cannot manage this account.');
+  return u;
+}
+
+app.post('/api/team', adminOnly, wrap(async (req, res) => {
+  const cid = req.user.company_id;
+  const username = str(req.body.username, 200).toLowerCase();
+  if (!isEmail(username)) throw new HttpError(400, 'Please enter a valid email address.');
+  if (String(req.body.password || '').length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
+  if (await one('SELECT 1 FROM users WHERE lower(username) = lower(?)', [username])) throw new HttpError(409, 'A user with this email already exists.');
+  await requireSeat(cid);
+  const r = await one(`INSERT INTO users (company_id, username, name, email, password_hash, role, created_at)
+                       VALUES (?,?,?,?,?,?,?) RETURNING id`,
+    [cid, username, str(req.body.name, 100), username, bcrypt.hashSync(String(req.body.password), 10), 'user', nowStr()]);
+  res.json({ id: r.id });
+}));
+
+app.put('/api/team/:id', adminOnly, wrap(async (req, res) => {
+  const u = await teamMember(req);
+  const active = req.body.active === undefined ? u.active : req.body.active ? 1 : 0;
+  if (active && !u.active) await requireSeat(u.company_id);
+  let hash = null;
+  if (req.body.password) {
+    if (String(req.body.password).length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
+    hash = bcrypt.hashSync(String(req.body.password), 10);
+  }
+  const name = req.body.name === undefined ? u.name : str(req.body.name, 100);
+  // Disabling or resetting the password signs the user out everywhere.
+  const bump = !active || hash ? 1 : 0;
+  await q(`UPDATE users SET name = ?, active = ?, password_hash = COALESCE(?, password_hash), token_version = token_version + ? WHERE id = ?`,
+    [name, active, hash, bump, u.id]);
+  res.json({ ok: true });
+}));
+
+app.delete('/api/team/:id', adminOnly, wrap(async (req, res) => {
+  const u = await teamMember(req);
   if (await one('SELECT 1 FROM claims WHERE user_id = ?', [u.id])) throw new HttpError(409, 'This user has claims. Disable the account instead of deleting it.');
   await q('DELETE FROM users WHERE id = ?', [u.id]);
   res.json({ ok: true });

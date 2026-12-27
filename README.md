@@ -67,8 +67,8 @@ Without `DATABASE_URL` / `SUPABASE_URL` it uses a built-in Postgres in `data/pg`
 
 | Role | Login | Can do |
 |---|---|---|
-| Super admin | `Snowleen0413` | Create companies, admins and users; see and approve every claim; own claims too |
-| Admin | email | Own claims + every claim in their company; approve/reject (not their own) |
+| Super admin | `Snowleen0413` | Create companies (with an optional user limit), admins and users; see and approve every claim; own claims too |
+| Admin | email | Own claims + every claim in their company; approve/reject (not their own); add and manage users (Team page) up to the company's user limit |
 | User | email | Own claims only |
 
 ## How claims work

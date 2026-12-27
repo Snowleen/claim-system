@@ -127,6 +127,7 @@
     calendar: { title: 'Calendar', render: pageCalendar },
     email: { title: 'Email capture', render: pageEmail },
     approvals: { title: 'Approvals', render: pageApprovals, reviewer: true },
+    team: { title: 'Team', render: pageTeam, admin: true },
     admin: { title: 'Companies & users', render: pageAdmin, super: true },
     settings: { title: 'Settings', render: pageSettings },
   };
@@ -135,6 +136,7 @@
     const link = (k, label) => `<a href="#/${k}" data-route="${k}">${label}</a>`;
     let html = link('dashboard', 'Dashboard') + link('claims', 'My claims') + link('monthly', 'Monthly items') + link('calendar', 'Calendar') + link('email', 'Email capture');
     if (isReviewer()) html += `<div class="sep">Admin</div>` + link('approvals', 'Approvals');
+    if (state.me.role === 'admin') html += link('team', 'Team');
     if (isSuper()) html += link('admin', 'Companies & users');
     html += `<div class="sep">Account</div>` + link('settings', 'Settings');
     $('#nav').innerHTML = html;
@@ -144,7 +146,7 @@
     if (!state.me) return;
     const key = (location.hash.replace(/^#\/?/, '').split('?')[0]) || 'dashboard';
     let r = ROUTES[key];
-    if (!r || (r.reviewer && !isReviewer()) || (r.super && !isSuper())) { location.hash = '#/dashboard'; return; }
+    if (!r || (r.reviewer && !isReviewer()) || (r.super && !isSuper()) || (r.admin && state.me.role !== 'admin')) { location.hash = '#/dashboard'; return; }
     document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === key));
     document.title = `${r.title} · Claims`;
     $('#main').innerHTML = '<p class="muted">Loading…</p>';
@@ -793,14 +795,16 @@
         <div class="page-head"><h1>Companies & users</h1></div>
         <div class="panel">
           <div class="panel-head"><h2>Companies</h2><button class="btn primary" data-act-new-company>+ Company</button></div>
-          ${companies.length ? `<div class="table-wrap"><table><thead><tr><th>Company</th><th>Users</th><th>Admins</th><th>Status</th><th>Created</th><th></th></tr></thead><tbody>
+          ${companies.length ? `<div class="table-wrap"><table><thead><tr><th>Company</th><th>Active users</th><th>Admins</th><th>Status</th><th>Created</th><th></th></tr></thead><tbody>
             ${companies.map((c) => `<tr>
-              <td><a href="#" data-pick="${c.id}"><b>${esc(c.name)}</b></a></td><td>${c.user_count}</td><td>${c.admin_count}</td>
+              <td><a href="#" data-pick="${c.id}"><b>${esc(c.name)}</b></a></td>
+              <td class="nowrap">${c.active_count} / ${c.max_users == null ? '<span class="muted">no limit</span>' : c.max_users}
+                ${c.max_users != null && c.active_count >= c.max_users ? ' <span class="badge pending">Full</span>' : ''}</td><td>${c.admin_count}</td>
               <td>${c.active ? '<span class="badge approved">Active</span>' : '<span class="badge grey">Disabled</span>'}</td>
               <td>${dateLabel(c.created_at)}</td>
               <td><div class="actions">
                 <button class="btn small" data-cact="adduser" data-cid="${c.id}">+ User</button>
-                <button class="btn small" data-cact="rename" data-cid="${c.id}">Rename</button>
+                <button class="btn small" data-cact="rename" data-cid="${c.id}">Edit</button>
                 <button class="btn small" data-cact="toggle" data-cid="${c.id}">${c.active ? 'Disable' : 'Enable'}</button>
                 <button class="btn small danger" data-cact="delete" data-cid="${c.id}">Delete</button></div></td></tr>`).join('')}
           </tbody></table></div>` : '<div class="empty">No companies yet. Create one, then add its admins and users.</div>'}
@@ -886,11 +890,15 @@
   }
 
   function companyDialog(c = null) {
-    openModal(modalFrame(c ? 'Rename company' : 'New company', `<label>Company name<input name="name" required maxlength="120" value="${esc(c ? c.name : '')}"></label>`,
+    openModal(modalFrame(c ? 'Edit company' : 'New company', `<label>Company name<input name="name" required maxlength="120" value="${esc(c ? c.name : '')}"></label>
+      <label>User limit <span class="hint">(most active accounts, admins included; leave empty for no limit)</span>
+        <input name="max_users" type="number" min="1" step="1" value="${c && c.max_users != null ? c.max_users : ''}" placeholder="No limit"></label>
+      <p class="hint" style="margin-top:-6px">The company's admins cannot add or re-enable users once the limit is reached. You can always add users here.</p>`,
       `<button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">${c ? 'Save' : 'Create'}</button>`),
     async (form) => {
-      if (c) await api('PUT', `/api/admin/companies/${c.id}`, { name: form.name.value });
-      else await api('POST', '/api/admin/companies', { name: form.name.value });
+      const data = { name: form.name.value, max_users: form.max_users.value };
+      if (c) await api('PUT', `/api/admin/companies/${c.id}`, data);
+      else await api('POST', '/api/admin/companies', data);
       modal.close(); toast(c ? 'Saved' : 'Company created'); refresh();
     });
   }
@@ -914,6 +922,73 @@
       const data = Object.fromEntries(new FormData(form));
       if (u) await api('PUT', `/api/admin/users/${u.id}`, { ...data, active: u.active });
       else await api('POST', '/api/admin/users', data);
+      modal.close(); toast(u ? 'User saved' : 'User created. Share the email and password with them.'); refresh();
+    });
+  }
+
+  // ---------------------------------------------------------------- Company admin: team
+  async function pageTeam(main) {
+    const load = async () => {
+      refresh = load;
+      const { company, users } = await api('GET', '/api/team');
+      const limit = company.max_users;
+      const full = limit != null && company.active_count >= limit;
+      const pct = limit ? Math.min(100, Math.round((company.active_count / limit) * 100)) : 0;
+      main.innerHTML = `
+        <div class="page-head"><h1>Team</h1><span class="grow"></span>
+          <button class="btn primary" data-new ${full ? 'disabled title="User limit reached"' : ''}>+ User</button></div>
+        <div class="cards">
+          <div class="card accent"><div class="label">Active users</div>
+            <div class="value">${company.active_count}${limit != null ? ` <span class="muted" style="font-size:18px;font-weight:500">/ ${limit}</span>` : ''}</div>
+            ${limit != null ? `<div class="progress"><span style="width:${pct}%"></span></div>` : '<div class="sub">No user limit</div>'}</div>
+          <div class="card"><div class="label">Seats left</div><div class="value">${limit == null ? '–' : Math.max(0, limit - company.active_count)}</div>
+            <div class="sub">${esc(company.name)}</div></div>
+        </div>
+        ${full ? '<div class="note warn">Your company has reached its user limit. Disable an account to free a seat, or ask the system administrator to raise the limit.</div>' : ''}
+        <div class="panel">
+          ${users.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Claims</th><th>Status</th><th></th></tr></thead><tbody>
+            ${users.map((u) => `<tr>
+              <td><b>${esc(u.name) || '<span class="muted">–</span>'}</b>${u.id === state.me.id ? ' <span class="badge grey">You</span>' : ''}</td><td>${esc(u.username)}</td>
+              <td>${u.role === 'admin' ? '<span class="badge submitted">Admin</span>' : '<span class="badge grey">User</span>'}</td>
+              <td>${u.claim_count}</td>
+              <td>${u.active ? '<span class="badge approved">Active</span>' : '<span class="badge grey">Disabled</span>'}</td>
+              <td><div class="actions">${u.role === 'user' ? `
+                <button class="btn small" data-tact="edit" data-uid="${u.id}">Edit</button>
+                <button class="btn small" data-tact="toggle" data-uid="${u.id}" ${!u.active && full ? 'disabled title="User limit reached"' : ''}>${u.active ? 'Disable' : 'Enable'}</button>
+                <button class="btn small danger" data-tact="delete" data-uid="${u.id}">Delete</button>` : '<span class="hint">Managed by system administrator</span>'}</div></td></tr>`).join('')}
+          </tbody></table></div>` : '<div class="empty">No users yet.</div>'}
+        </div>`;
+      const n = $('[data-new]', main);
+      if (n && !full) n.addEventListener('click', () => teamUserDialog());
+      main.querySelectorAll('[data-tact]').forEach((b) => b.addEventListener('click', async () => {
+        const u = users.find((x) => x.id === Number(b.dataset.uid));
+        try {
+          if (b.dataset.tact === 'edit') return teamUserDialog(u);
+          if (b.dataset.tact === 'toggle') {
+            if (u.active && !(await confirmBox('Disable user', `Disable ${u.username}? They will be signed out and cannot log in.`, 'Disable', true))) return;
+            await api('PUT', `/api/team/${u.id}`, { active: !u.active }); toast(u.active ? 'User disabled' : 'User enabled'); return load();
+          }
+          if (await confirmBox('Delete user', `Delete ${u.username}? Users with claims can only be disabled.`, 'Delete', true)) {
+            await api('DELETE', `/api/team/${u.id}`); toast('User deleted'); load();
+          }
+        } catch (e) { fail(e); }
+      }));
+    };
+    await load();
+  }
+
+  function teamUserDialog(u = null) {
+    const body = `
+      <label>Email <span class="hint">(they sign in with this)</span><input name="username" type="email" required ${u ? 'disabled' : ''} value="${esc(u ? u.username : '')}"></label>
+      <label>Full name<input name="name" maxlength="100" value="${esc(u ? u.name : '')}"></label>
+      <label>${u ? 'New password <span class="hint">(leave empty to keep the current one)</span>' : 'Password <span class="hint">(at least 8 characters)</span>'}
+        <input name="password" type="text" minlength="8" ${u ? '' : 'required'} autocomplete="new-password"></label>`;
+    openModal(modalFrame(u ? 'Edit user' : 'New user', body,
+      `<button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">${u ? 'Save' : 'Create user'}</button>`),
+    async (form) => {
+      const data = Object.fromEntries(new FormData(form));
+      if (u) await api('PUT', `/api/team/${u.id}`, { name: data.name, password: data.password });
+      else await api('POST', '/api/team', data);
       modal.close(); toast(u ? 'User saved' : 'User created. Share the email and password with them.'); refresh();
     });
   }
