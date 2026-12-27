@@ -22,7 +22,7 @@ Row level security is switched on for every table so Supabase's public API canno
 2. Add the environment variables from `.env.example` (at least `DATABASE_URL`, `SUPABASE_URL`,
    `SUPABASE_SERVICE_ROLE_KEY`, `SESSION_SECRET`, `SUPERADMIN_PASSWORD`, `CRON_SECRET`, `APP_URL`,
    plus the `SMTP_*` ones for email).
-3. Deploy, then log in as `ChiaLi0413` with the `SUPERADMIN_PASSWORD` you set.
+3. Deploy, then log in as `Snowleen0413` with the `SUPERADMIN_PASSWORD` you set.
 
 The reminder job runs daily at 01:00 UTC (09:00 Malaysia) from `vercel.json`. Each user gets one
 email per month, on or after their chosen reminder day (default the 7th).
@@ -67,7 +67,7 @@ Without `DATABASE_URL` / `SUPABASE_URL` it uses a built-in Postgres in `data/pg`
 
 | Role | Login | Can do |
 |---|---|---|
-| Super admin | `ChiaLi0413` | Create companies, admins and users; see and approve every claim; own claims too |
+| Super admin | `Snowleen0413` | Create companies, admins and users; see and approve every claim; own claims too |
 | Admin | email | Own claims + every claim in their company; approve/reject (not their own) |
 | User | email | Own claims only |
 

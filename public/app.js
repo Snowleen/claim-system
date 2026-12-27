@@ -112,7 +112,9 @@
     $('#login-view').hidden = true;
     $('#app-view').hidden = false;
     const roleText = { superadmin: 'Super admin', admin: 'Admin', user: 'User' }[state.me.role];
-    $('#who').innerHTML = `<b>${esc(state.me.name || state.me.username)}</b>${esc(state.me.username)}<br>${esc(roleText)}${state.me.company_name ? ' · ' + esc(state.me.company_name) : ''}`;
+    const display = state.me.name || state.me.username;
+    const initials = display.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+    $('#who').innerHTML = `<span class="avatar">${esc(initials)}</span><span class="who-text"><b>${esc(display)}</b><span>${esc(roleText)}${state.me.company_name ? ' · ' + esc(state.me.company_name) : ''}</span></span>`;
     renderNav();
     route();
   }
@@ -131,10 +133,10 @@
 
   function renderNav() {
     const link = (k, label) => `<a href="#/${k}" data-route="${k}">${label}</a>`;
-    let html = link('dashboard', '📊 Dashboard') + link('claims', '🧾 My claims') + link('monthly', '🔁 Monthly items') + link('calendar', '📅 Calendar') + link('email', '📧 Email capture');
-    if (isReviewer()) html += `<div class="sep">Admin</div>` + link('approvals', '✅ Approvals');
-    if (isSuper()) html += link('admin', '🏢 Companies & users');
-    html += `<div class="sep">Account</div>` + link('settings', '⚙️ Settings');
+    let html = link('dashboard', 'Dashboard') + link('claims', 'My claims') + link('monthly', 'Monthly items') + link('calendar', 'Calendar') + link('email', 'Email capture');
+    if (isReviewer()) html += `<div class="sep">Admin</div>` + link('approvals', 'Approvals');
+    if (isSuper()) html += link('admin', 'Companies & users');
+    html += `<div class="sep">Account</div>` + link('settings', 'Settings');
     $('#nav').innerHTML = html;
   }
 
@@ -159,8 +161,8 @@
   function attachments(c) {
     const a = [];
     const isEmailText = (n) => /\.txt$/i.test(n || '');
-    if (c.has_invoice) a.push(`<a href="/api/claims/${c.id}/file/invoice" target="_blank" rel="noopener" title="${esc(c.invoice_name)}">${isEmailText(c.invoice_name) ? '✉️ Email' : '📄 Invoice'}</a>`);
-    if (c.has_receipt) a.push(`<a href="/api/claims/${c.id}/file/receipt" target="_blank" rel="noopener" title="${esc(c.receipt_name)}">${isEmailText(c.receipt_name) ? '✉️ Email' : '🧾 Receipt'}</a>`);
+    if (c.has_invoice) a.push(`<a href="/api/claims/${c.id}/file/invoice" target="_blank" rel="noopener" title="${esc(c.invoice_name)}">${isEmailText(c.invoice_name) ? 'Email' : 'Invoice'}</a>`);
+    if (c.has_receipt) a.push(`<a href="/api/claims/${c.id}/file/receipt" target="_blank" rel="noopener" title="${esc(c.receipt_name)}">${isEmailText(c.receipt_name) ? 'Email' : 'Receipt'}</a>`);
     return a.length ? `<span class="att">${a.join('')}</span>` : '<span class="muted">–</span>';
   }
 
@@ -172,7 +174,7 @@
       <th>Attachments</th><th>Status</th>${opts.submittedCol !== false ? '<th>Submitted</th>' : ''}${opts.actions !== 'none' ? '<th></th>' : ''}</tr>`;
     const body = rows.map((c) => {
       const person = opts.person ? `<td>${esc(c.user_name || c.user_username)}<div class="sub">${esc(c.company_name && isSuper() ? c.company_name : c.user_username)}</div></td>` : '';
-      const title = `<td><b>${esc(c.title)}</b>${c.recurring_id ? ' <span class="badge grey" title="Monthly item">Monthly</span>' : ''}${c.source === 'email' ? ' <span class="badge submitted" title="Filled from a forwarded email">📧 Email</span>' : ''}
+      const title = `<td><b>${esc(c.title)}</b>${c.recurring_id ? ' <span class="badge grey" title="Monthly item">Monthly</span>' : ''}${c.source === 'email' ? ' <span class="badge submitted" title="Filled from a forwarded email">Email</span>' : ''}
         <div class="sub">${esc([c.category, c.expense_date && 'Spent ' + dateLabel(c.expense_date)].filter(Boolean).join(' · '))}</div>
         ${c.status === 'rejected' && c.review_note ? `<div class="sub" style="color:var(--red)">Rejected: ${esc(c.review_note)}</div>` : ''}
         ${c.status === 'approved' && c.reviewer_name ? `<div class="sub">Approved by ${esc(c.reviewer_name || c.reviewer_username)}</div>` : ''}</td>`;
@@ -397,7 +399,7 @@
     if (!me.reminders_enabled) return `<div class="note">Email reminders are off. <a href="#/settings">Turn them on</a>.</div>`;
     if (!me.email) return `<div class="note warn">Add an email address in <a href="#/settings">Settings</a> to get monthly reminders.</div>`;
     if (!state.mailEnabled) return `<div class="note warn">Reminders are set for the ${ordinal(me.reminder_day)} of each month, but email sending is not set up on the server yet (SMTP settings).</div>`;
-    return `<div class="note">📧 A reminder of anything still unsubmitted goes to <b>${esc(me.email)}</b> on the ${ordinal(me.reminder_day)} of each month.</div>`;
+    return `<div class="note">A reminder of anything still unsubmitted goes to <b>${esc(me.email)}</b> on the ${ordinal(me.reminder_day)} of each month.</div>`;
   }
   const ordinal = (n) => n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
 
@@ -684,7 +686,7 @@
           <div class="panel">
             <h2>1. Your claim address</h2>
             ${d.address ? `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
-                <input readonly value="${esc(d.address)}" data-addr style="margin:0;font-family:Consolas,monospace">
+                <input readonly value="${esc(d.address)}" data-addr class="mono" style="margin:0">
                 <button class="btn" data-copy>Copy</button></div>
               <div class="actions" style="justify-content:flex-start"><button class="btn small" data-regen>Get a new address</button>
               <span class="hint">Use this if the address leaks; the old one stops working.</span></div>`
@@ -699,7 +701,7 @@
             <h2>2. Set up forwarding</h2>
             <p><b>Gmail</b></p>
             <ol style="margin-top:0;padding-left:18px;line-height:1.6">
-              <li>Settings ⚙️ → See all settings → <b>Forwarding and POP/IMAP</b> → Add a forwarding address → paste your claim address.</li>
+              <li>Settings (gear icon) → See all settings → <b>Forwarding and POP/IMAP</b> → Add a forwarding address → paste your claim address.</li>
               <li>Gmail sends a confirmation code. It appears at the top of this page; paste it back in Gmail. You don't need to turn on "Forward a copy of incoming mail".</li>
               <li>Search for the sender (e.g. <code>from:ebill@unifi.com.my</code>) → Show search options → <b>Create filter</b> → tick <b>Forward it to</b> your claim address.</li>
             </ol>
@@ -832,7 +834,7 @@
               <span class="hint">From Postmark → your server → Inbound stream. Works without a domain.</span></label>
           </div>
           <label>Webhook URL for Postmark <span class="hint">(Inbound stream → Settings → Webhook. Keep it secret.)</span>
-            <div style="display:flex;gap:8px"><input readonly value="${esc(sys.webhook_url)}" data-hook style="margin:0;font-family:Consolas,monospace">
+            <div style="display:flex;gap:8px"><input readonly value="${esc(sys.webhook_url)}" data-hook class="mono" style="margin:0">
               <button type="button" class="btn" data-copyhook>Copy</button><button type="button" class="btn danger" data-newsecret>New secret</button></div></label>
           <button class="btn primary" type="submit">Save</button>
         </form>`;

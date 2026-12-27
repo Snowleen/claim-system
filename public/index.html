@@ -5,14 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Claims</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232563eb'/><path d='M9 9h14v3H9zm0 5.5h14v3H9zM9 20h9v3H9z' fill='white'/></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div id="login-view" class="login-wrap" hidden>
     <form id="login-form" class="login-card">
       <div class="brand big"><span class="logo"></span> Claims</div>
-      <p class="muted">Sign in to track and submit your claims.</p>
-      <label>Username or email<input name="username" autocomplete="username" required autofocus /></label>
+      <h1 class="login-title">Welcome back</h1>
+      <p class="muted login-sub">Sign in to track and submit your expense claims.</p>
+      <label>Email<input name="username" autocomplete="username" required autofocus /></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required /></label>
       <p id="login-error" class="error" hidden></p>
       <button class="btn primary block" type="submit">Sign in</button>
@@ -25,7 +29,7 @@
       <nav id="nav"></nav>
       <div class="sidebar-foot">
         <div id="who" class="who"></div>
-        <button id="logout" class="btn ghost small block">Log out</button>
+        <button id="logout" class="btn ghost small block">Sign out</button>
       </div>
     </aside>
     <main id="main"></main>

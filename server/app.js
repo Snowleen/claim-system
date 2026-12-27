@@ -22,12 +22,29 @@ const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
 
 // ---------------------------------------------------------------------------
 // Superadmin seed. The username is fixed; the password comes from SUPERADMIN_PASSWORD so it
-// never sits in the (public) repository. Only created once; a later password change sticks.
+// never sits in the (public) repository. Created once; a later password change in Settings sticks.
+// If the existing superadmin has a different username (the login was renamed), it is renamed
+// and its password reset to SUPERADMIN_PASSWORD, once.
 // ---------------------------------------------------------------------------
-const SUPER_USERNAME = process.env.SUPERADMIN_USERNAME || 'ChiaLi0413';
+const SUPER_USERNAME = process.env.SUPERADMIN_USERNAME || 'Snowleen0413';
 async function seed() {
-  if (await one("SELECT 1 FROM users WHERE role = 'superadmin'")) return;
   const pw = process.env.SUPERADMIN_PASSWORD;
+  const cur = await one("SELECT id, username FROM users WHERE role = 'superadmin' ORDER BY id LIMIT 1");
+  if (cur) {
+    if (cur.username.toLowerCase() === SUPER_USERNAME.toLowerCase()) return;
+    if (!pw) {
+      console.warn(`Superadmin is still ${cur.username}: set SUPERADMIN_PASSWORD to rename it to ${SUPER_USERNAME}.`);
+      return;
+    }
+    if (await one('SELECT 1 FROM users WHERE lower(username) = lower(?) AND id != ?', [SUPER_USERNAME, cur.id])) {
+      console.warn(`Cannot rename superadmin: another account already uses ${SUPER_USERNAME}.`);
+      return;
+    }
+    await q('UPDATE users SET username = ?, password_hash = ?, token_version = token_version + 1 WHERE id = ?',
+      [SUPER_USERNAME, bcrypt.hashSync(pw, 10), cur.id]);
+    console.log(`Superadmin account renamed from ${cur.username} to ${SUPER_USERNAME}.`);
+    return;
+  }
   if (!pw) {
     console.warn('No superadmin yet: set SUPERADMIN_PASSWORD to create it.');
     return;
@@ -125,11 +142,13 @@ app.post('/api/auth/login', wrap(async (req, res) => {
   if (f && f.until > Date.now()) throw new HttpError(429, 'Too many attempts. Try again in a few minutes.');
 
   const u = await one(`${USER_SQL} WHERE lower(u.username) = lower(?)`, [username]);
-  if (!u || !bcrypt.compareSync(password, u.password_hash)) {
+  // Only the superadmin signs in with a username; everyone else signs in with their email address.
+  const allowed = u && (u.role === 'superadmin' || isEmail(username));
+  if (!allowed || !bcrypt.compareSync(password, u.password_hash)) {
     const expired = f && f.until && f.until <= Date.now();
     const n = (f && !expired ? f.count : 0) + 1;
     failures.set(key, { count: n, until: n >= 8 ? Date.now() + 10 * 60 * 1000 : 0 });
-    throw new HttpError(401, 'Wrong username or password.');
+    throw new HttpError(401, 'Wrong email or password.');
   }
   if (!u.active) throw new HttpError(403, 'This account is disabled.');
   if (u.role !== 'superadmin' && !u.company_active) throw new HttpError(403, 'Your company is disabled.');
