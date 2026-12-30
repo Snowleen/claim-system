@@ -110,8 +110,17 @@ function originalSender(text) {
   const marker = /(-{2,}\s*Forwarded message\s*-{2,}|Begin forwarded message|-{2,}\s*Original Message\s*-{2,}|^_{10,}$)/im;
   const idx = text.search(marker);
   const block = idx >= 0 ? text.slice(idx, idx + 2000) : text.slice(0, 3000);
-  const m = block.match(/^\s*\*?(?:From|Dari|Daripada)\s*:\*?\s*(.+)$/im);
-  return m ? emailIn(m[1]) : '';
+  const lines = block.split(/\n/);
+  const fromRe = /^\s*\*?(?:From|Dari|Daripada)\s*:\*?/i;
+  const i = lines.findIndex((l) => fromRe.test(l));
+  if (i < 0) return '';
+  // Plain-text forwards wrap long lines, so a long sender address can continue on the next line(s).
+  let s = lines[i].replace(fromRe, '');
+  for (let k = i + 1; k < Math.min(lines.length, i + 4) && !emailIn(s); k++) {
+    if (/^\s*\*?(?:Date|Sent|To|Cc|Subject|Tarikh|Dihantar|Kepada|Subjek)\s*:/i.test(lines[k])) break;
+    s += ' ' + lines[k].trim();
+  }
+  return emailIn(s);
 }
 
 function senderMatches(pattern, sender) {
@@ -186,7 +195,7 @@ async function processInbound(p) {
   const own = new Set([lower(user.username), lower(user.email), ...String(user.own_addresses || '').split(/[\s,;]+/).map(lower)].filter(isEmail));
   let sender = fromEmail;
   if (own.has(fromEmail)) {
-    sender = originalSender(text);
+    sender = originalSender(text) || originalSender(htmlToText(p.HtmlBody));
     if (!sender) return finish('ignored', 'Forwarded by you, but the original sender could not be found in the email', { sender: fromEmail });
   }
 
