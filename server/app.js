@@ -12,7 +12,7 @@ const multer = require('multer');
 
 const { q, one, tx, init } = require('./db');
 const storage = require('./storage');
-const { ymd, ym, nowStr, isYM, isYMD, isEmail, HttpError, str, money } = require('./util');
+const { ymd, ym, nowStr, isYM, isYMD, isEmail, addMonths, dueDateFor, readCutoffDay, HttpError, str, money } = require('./util');
 const { ensureRecurringClaims } = require('./claims-core');
 const { runReminders, sendReminder, recipientOf } = require('./reminders');
 const { mailEnabled } = require('./mailer');
@@ -95,7 +95,7 @@ app.use('/api', wrap(async (req, res, next) => { await init(seed); next(); }));
 // ---------------------------------------------------------------------------
 // Auth
 // ---------------------------------------------------------------------------
-const USER_SQL = `SELECT u.*, c.name AS company_name, c.active AS company_active
+const USER_SQL = `SELECT u.*, c.name AS company_name, c.active AS company_active, c.cutoff_day AS company_cutoff_day
                   FROM users u LEFT JOIN companies c ON c.id = u.company_id`;
 
 app.use('/api', wrap(async (req, res, next) => {
@@ -120,6 +120,7 @@ const publicUser = (u) => ({
   role: u.role,
   company_id: u.company_id,
   company_name: u.company_name || null,
+  company_cutoff_day: u.company_cutoff_day ?? null,
   reminder_day: u.reminder_day,
   reminders_enabled: !!u.reminders_enabled,
 });
@@ -287,7 +288,8 @@ async function storeUpload(file) {
 }
 
 const CLAIM_SQL = `SELECT c.*, u.name AS user_name, u.username AS user_username, u.company_id,
-                   co.name AS company_name, rv.name AS reviewer_name, rv.username AS reviewer_username
+                   co.name AS company_name, co.cutoff_day AS company_cutoff_day,
+                   rv.name AS reviewer_name, rv.username AS reviewer_username
                    FROM claims c JOIN users u ON u.id = c.user_id
                    LEFT JOIN companies co ON co.id = u.company_id
                    LEFT JOIN users rv ON rv.id = c.reviewed_by`;
@@ -308,7 +310,10 @@ async function owned(req) {
 }
 const claimOut = (c, u) => {
   const { invoice_file, receipt_file, invoice_hash, receipt_hash, ...rest } = c;
-  return { ...rest, has_invoice: !!invoice_file, has_receipt: !!receipt_file, can_review: canReview(u, c), mine: c.user_id === u.id };
+  const due = dueDateFor(c.claim_month, c.company_cutoff_day);
+  // Overdue: past the company's cut-off, or (no cut-off) the claim month has ended.
+  const overdue = ['pending', 'rejected'].includes(c.status) && (due ? ymd() > due : c.claim_month < ym());
+  return { ...rest, due_date: due, overdue, has_invoice: !!invoice_file, has_receipt: !!receipt_file, can_review: canReview(u, c), mine: c.user_id === u.id };
 };
 
 /** WHERE clause for a claim list from the query string, honouring the caller's role. */
@@ -470,15 +475,20 @@ app.get('/api/claims/:id/file/:kind', requireAuth, wrap(async (req, res) => {
 app.get('/api/dashboard', requireAuth, wrap(async (req, res) => {
   const month = isYM(req.query.month) ? req.query.month : ym();
   const base = claimFilter(req.user, { scope: req.query.scope, company_id: req.query.company_id, user_id: req.query.user_id });
-  await ensureRecurringClaims(recurringScope(req.user, base.scope, req.query.company_id), month);
+  const rscope = recurringScope(req.user, base.scope, req.query.company_id);
+  await ensureRecurringClaims(rscope, month);
+  await ensureRecurringClaims(rscope, addMonths(month, 1));
   const and = base.where ? `${base.where} AND` : 'WHERE';
+  // Claims due for submission in `month`: that claim month, or next month's when the company has a cut-off.
+  const dueMonth = 'CASE WHEN co.cutoff_day IS NULL THEN ? ELSE ? END';
+  const next = addMonths(month, 1);
   const list = async (cond, p, order) =>
     (await q(`${CLAIM_SQL} ${and} ${cond} ORDER BY ${order}`, [...base.params, ...p])).map((c) => claimOut(c, req.user));
 
   const [dueThisMonth, submittedThisMonth, outstanding] = await Promise.all([
-    list('c.claim_month = ?', [month], 'c.title'),
+    list(`c.claim_month = ${dueMonth}`, [month, next], 'c.title'),
     list(`substr(c.submitted_at, 1, 7) = ? AND c.status IN ('submitted','approved','rejected')`, [month], 'c.submitted_at DESC'),
-    list(`c.status IN ('pending','rejected') AND c.claim_month <= ?`, [month], 'c.claim_month, c.title'),
+    list(`c.status IN ('pending','rejected') AND c.claim_month <= ${dueMonth}`, [month, next], 'c.claim_month, c.title'),
   ]);
 
   const sum = (arr) => Math.round(arr.reduce((s, c) => s + (c.amount || 0), 0) * 100) / 100;
@@ -496,7 +506,7 @@ app.get('/api/dashboard', requireAuth, wrap(async (req, res) => {
       awaiting: { count: by(submittedThisMonth, 'submitted').length, amount: sum(by(submittedThisMonth, 'submitted')) },
       approved: { count: by(submittedThisMonth, 'approved').length, amount: sum(by(submittedThisMonth, 'approved')) },
       outstanding: { count: outstanding.length, amount: sum(outstanding) },
-      overdue: { count: outstanding.filter((c) => c.claim_month < month).length },
+      overdue: { count: outstanding.filter((c) => c.overdue).length },
       rejected: { count: by(outstanding, 'rejected').length },
     },
     submitted: submittedThisMonth,
@@ -561,8 +571,9 @@ app.post('/api/admin/companies', superOnly, wrap(async (req, res) => {
   const name = str(req.body.name, 120);
   if (!name) throw new HttpError(400, 'Company name is required.');
   const maxUsers = readMaxUsers(req.body.max_users);
+  const cutoff = readCutoffDay(req.body.cutoff_day);
   if (await one('SELECT 1 FROM companies WHERE lower(name) = lower(?)', [name])) throw new HttpError(409, 'A company with this name already exists.');
-  const r = await one('INSERT INTO companies (name, max_users, created_at) VALUES (?, ?, ?) RETURNING id', [name, maxUsers, nowStr()]);
+  const r = await one('INSERT INTO companies (name, max_users, cutoff_day, created_at) VALUES (?, ?, ?, ?) RETURNING id', [name, maxUsers, cutoff, nowStr()]);
   res.json({ id: r.id });
 }));
 
@@ -574,7 +585,8 @@ app.put('/api/admin/companies/:id', superOnly, wrap(async (req, res) => {
   if (await one('SELECT 1 FROM companies WHERE lower(name) = lower(?) AND id != ?', [name, id])) throw new HttpError(409, 'A company with this name already exists.');
   const active = req.body.active === undefined ? cur.active : req.body.active ? 1 : 0;
   const maxUsers = req.body.max_users === undefined ? cur.max_users : readMaxUsers(req.body.max_users);
-  await q('UPDATE companies SET name = ?, active = ?, max_users = ? WHERE id = ?', [name, active, maxUsers, id]);
+  const cutoff = req.body.cutoff_day === undefined ? cur.cutoff_day : readCutoffDay(req.body.cutoff_day);
+  await q('UPDATE companies SET name = ?, active = ?, max_users = ?, cutoff_day = ? WHERE id = ?', [name, active, maxUsers, cutoff, id]);
   res.json({ ok: true });
 }));
 
@@ -649,11 +661,17 @@ const adminOnly = requireRole('admin');
 
 app.get('/api/team', adminOnly, wrap(async (req, res) => {
   const cid = req.user.company_id;
-  const company = await one('SELECT id, name, max_users FROM companies WHERE id = ?', [cid]);
+  const company = await one('SELECT id, name, max_users, cutoff_day FROM companies WHERE id = ?', [cid]);
   const users = await q(`SELECT u.id, u.username, u.name, u.role, u.active, u.created_at,
       (SELECT COUNT(*)::int FROM claims cl WHERE cl.user_id = u.id) AS claim_count
       FROM users u WHERE u.company_id = ? ORDER BY u.role, u.name, u.username`, [cid]);
   res.json({ company: { ...company, active_count: await activeCount(cid) }, users });
+}));
+
+// The company admin sets their company's claim cut-off day.
+app.put('/api/team/company', adminOnly, wrap(async (req, res) => {
+  await q('UPDATE companies SET cutoff_day = ? WHERE id = ?', [readCutoffDay(req.body.cutoff_day), req.user.company_id]);
+  res.json({ ok: true });
 }));
 
 async function teamMember(req) {

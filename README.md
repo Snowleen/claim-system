@@ -36,7 +36,22 @@ Users forward bills and receipts from Gmail/Outlook to a personal claim address;
 attach their PDF to the right claim (or create a new one) and the amount is read when the email
 shows one (e.g. "Total RM 139.00").
 
-1. Create a free [Postmark](https://postmarkapp.com) account and a server. Open its **Inbound** stream.
+Emails reach the claim system in one of two ways.
+
+**Option A: a free Gmail account (no paid service)**
+1. Create a Gmail account just for claims, e.g. `yourclaims@gmail.com`.
+2. In the claim system, log in as superadmin → **Companies & users → System settings: email capture**,
+   put that address in **Or a mailbox address**, Save, and **copy the Webhook URL**.
+   Users then get addresses like `yourclaims+c0123456789ab@gmail.com`; Gmail delivers them all to this inbox.
+3. Signed in as the claims Gmail account, open [script.google.com](https://script.google.com) → **New project**,
+   paste in [`tools/gmail-relay.gs`](tools/gmail-relay.gs), and put the webhook URL in `WEBHOOK_URL`.
+4. Choose `setup` in the function list and click **Run**, then allow access. It sends new emails to the
+   claim system every 5 minutes and marks them as read. Do not read emails in that inbox by hand
+   before the script picks them up, and check its Spam folder now and then ("Not spam" moves them back).
+5. Continue with step 5 below.
+
+**Option B: Postmark (paid plan for inbound)**
+1. Create a [Postmark](https://postmarkapp.com) account and a server. Open its **Inbound** stream.
 2. Choose how emails reach Postmark:
    - **Your own domain (recommended):** pick a subdomain such as `claims.yourcompany.com`, add it as
      the Inbound domain in Postmark, and add an **MX record** for it pointing to `inbound.postmarkapp.com`
@@ -77,6 +92,7 @@ Without `DATABASE_URL` / `SUPABASE_URL` it uses a built-in Postgres in `data/pg`
   Deleting one month's claim does not bring it back.
 - **One-time claims**: any time, any claim month.
 - **Attachments**: optional invoice and receipt (image or PDF), visible only to the owner, their company's admins and the super admin.
+- **Cut-off (optional, per company)**: set by the superadmin or the company admin (Team page). Claims are due on that day of the month before the claim month (cut-off 10: February claims due 10 January); they show "Submit by", turn Overdue after it, and reminders go out by 3 days before.
 - **Status**: Not submitted → Awaiting approval → Approved / Rejected (with reason; can be fixed and resubmitted).
 - **Calendar**: submitted claims by today, this month, this year, a specific date or a range.
 - **Dashboard**: this month's totals, "Yet to submit" and "Submitted this month" tables; admins can switch to the whole company.

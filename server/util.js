@@ -19,6 +19,27 @@ const monthLabel = (m) => {
   return new Date(y, mo - 1, 1).toLocaleString('en-MY', { month: 'long', year: 'numeric' });
 };
 
+/** "2027-02" plus n months, e.g. addMonths('2027-02', -1) === '2027-01'. */
+const addMonths = (m, n) => {
+  const [y, mo] = m.split('-').map(Number);
+  const d = new Date(y, mo - 1 + n, 1);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+};
+
+/**
+ * Submission due date for a claim: the company's cut-off day in the month BEFORE the claim month
+ * (cut-off 10: claim month 2027-02 is due 2027-01-10). Null when the company has no cut-off.
+ */
+const dueDateFor = (claimMonth, cutoffDay) => (cutoffDay ? `${addMonths(claimMonth, -1)}-${pad(cutoffDay)}` : null);
+
+/** Cut-off day from a form: empty means none, otherwise 1 to 28 (so it exists in every month). */
+const readCutoffDay = (v) => {
+  if (v === undefined || v === null || String(v).trim() === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 28) throw new HttpError(400, 'Cut-off day must be a whole number from 1 to 28, or empty for none.');
+  return n;
+};
+
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -37,4 +58,4 @@ const money = (v) => {
 const escapeHtml = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-module.exports = { ymd, ym, nowStr, isYM, isYMD, isEmail, monthLabel, HttpError, str, money, escapeHtml };
+module.exports = { ymd, ym, nowStr, isYM, isYMD, isEmail, monthLabel, addMonths, dueDateFor, readCutoffDay, HttpError, str, money, escapeHtml };

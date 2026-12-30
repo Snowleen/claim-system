@@ -141,6 +141,8 @@ CREATE TABLE IF NOT EXISTS reminder_log (
 
 -- Most active accounts a company may have; NULL means no limit.
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS max_users INTEGER;
+-- Claim cut-off: claims are due on this day (1-28) of the month before the claim month; NULL means none.
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS cutoff_day INTEGER;
 
 -- Email capture (forwarded bills and receipts)
 ALTER TABLE users  ADD COLUMN IF NOT EXISTS inbound_token TEXT;

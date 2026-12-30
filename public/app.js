@@ -157,7 +157,8 @@
   // ---------------------------------------------------------------- shared bits
   function statusBadge(c, refMonth) {
     let html = `<span class="badge ${c.status}">${STATUS_TEXT[c.status]}</span>`;
-    if (refMonth && ['pending', 'rejected'].includes(c.status) && c.claim_month < refMonth) html += ' <span class="badge overdue">Overdue</span>';
+    const overdue = c.overdue !== undefined ? c.overdue : refMonth && ['pending', 'rejected'].includes(c.status) && c.claim_month < refMonth;
+    if (overdue) html += ' <span class="badge overdue">Overdue</span>';
     return html;
   }
   function attachments(c) {
@@ -178,6 +179,7 @@
       const person = opts.person ? `<td>${esc(c.user_name || c.user_username)}<div class="sub">${esc(c.company_name && isSuper() ? c.company_name : c.user_username)}</div></td>` : '';
       const title = `<td><b>${esc(c.title)}</b>${c.recurring_id ? ' <span class="badge grey" title="Monthly item">Monthly</span>' : ''}${c.source === 'email' ? ' <span class="badge submitted" title="Filled from a forwarded email">Email</span>' : ''}
         <div class="sub">${esc([c.category, c.expense_date && 'Spent ' + dateLabel(c.expense_date)].filter(Boolean).join(' · '))}</div>
+        ${c.due_date && ['pending', 'rejected'].includes(c.status) ? `<div class="sub"${c.overdue ? ' style="color:var(--red)"' : ''}>Submit by ${dateLabel(c.due_date)}</div>` : ''}
         ${c.status === 'rejected' && c.review_note ? `<div class="sub" style="color:var(--red)">Rejected: ${esc(c.review_note)}</div>` : ''}
         ${c.status === 'approved' && c.reviewer_name ? `<div class="sub">Approved by ${esc(c.reviewer_name || c.reviewer_username)}</div>` : ''}</td>`;
       return `<tr>${person}${title}<td class="nowrap">${esc(monthLabel(c.claim_month))}</td><td class="right nowrap">${rm(c.amount)}</td>
@@ -795,11 +797,12 @@
         <div class="page-head"><h1>Companies & users</h1></div>
         <div class="panel">
           <div class="panel-head"><h2>Companies</h2><button class="btn primary" data-act-new-company>+ Company</button></div>
-          ${companies.length ? `<div class="table-wrap"><table><thead><tr><th>Company</th><th>Active users</th><th>Admins</th><th>Status</th><th>Created</th><th></th></tr></thead><tbody>
+          ${companies.length ? `<div class="table-wrap"><table><thead><tr><th>Company</th><th>Active users</th><th>Admins</th><th>Cut-off</th><th>Status</th><th>Created</th><th></th></tr></thead><tbody>
             ${companies.map((c) => `<tr>
               <td><a href="#" data-pick="${c.id}"><b>${esc(c.name)}</b></a></td>
               <td class="nowrap">${c.active_count} / ${c.max_users == null ? '<span class="muted">no limit</span>' : c.max_users}
                 ${c.max_users != null && c.active_count >= c.max_users ? ' <span class="badge pending">Full</span>' : ''}</td><td>${c.admin_count}</td>
+              <td class="nowrap">${c.cutoff_day ? `Day ${c.cutoff_day}` : '<span class="muted">None</span>'}</td>
               <td>${c.active ? '<span class="badge approved">Active</span>' : '<span class="badge grey">Disabled</span>'}</td>
               <td>${dateLabel(c.created_at)}</td>
               <td><div class="actions">
@@ -834,10 +837,10 @@
           <div class="row">
             <label>Your own domain <span class="hint">(recommended)</span><input name="inbound_domain" value="${esc(sys.inbound_domain)}" placeholder="claims.yourcompany.com">
               <span class="hint">Add this domain in Postmark as the inbound domain and point its MX record to <code>inbound.postmarkapp.com</code>.</span></label>
-            <label>Or a Postmark inbound address<input name="inbound_address" value="${esc(sys.inbound_address)}" placeholder="abc123@inbound.postmarkapp.com">
-              <span class="hint">From Postmark → your server → Inbound stream. Works without a domain.</span></label>
+            <label>Or a mailbox address <span class="hint">(free Gmail, or Postmark)</span><input name="inbound_address" value="${esc(sys.inbound_address)}" placeholder="yourclaims@gmail.com">
+              <span class="hint">A Gmail account set up with the Gmail relay script (tools/gmail-relay.gs), or a Postmark inbound address. Works without a domain.</span></label>
           </div>
-          <label>Webhook URL for Postmark <span class="hint">(Inbound stream → Settings → Webhook. Keep it secret.)</span>
+          <label>Webhook URL <span class="hint">(paste into the Gmail relay script, or Postmark → Inbound stream → Settings → Webhook. Keep it secret.)</span>
             <div style="display:flex;gap:8px"><input readonly value="${esc(sys.webhook_url)}" data-hook class="mono" style="margin:0">
               <button type="button" class="btn" data-copyhook>Copy</button><button type="button" class="btn danger" data-newsecret>New secret</button></div></label>
           <button class="btn primary" type="submit">Save</button>
@@ -854,8 +857,8 @@
         toast('Webhook URL copied');
       });
       $('[data-newsecret]', main).addEventListener('click', async () => {
-        if (!(await confirmBox('New webhook secret', 'The current webhook URL stops working. Paste the new one into Postmark straight after.', 'Create new secret', true))) return;
-        try { await api('POST', '/api/admin/system/new-secret'); toast('New secret created: update Postmark'); load(); } catch (err) { fail(err); }
+        if (!(await confirmBox('New webhook secret', 'The current webhook URL stops working. Paste the new one into the Gmail relay script (or Postmark) straight after.', 'Create new secret', true))) return;
+        try { await api('POST', '/api/admin/system/new-secret'); toast('New secret created: update the relay script or Postmark'); load(); } catch (err) { fail(err); }
       });
       const nu = $('[data-act-new-user]', main);
       if (nu) nu.addEventListener('click', () => userDialog(null, adm.company_id));
@@ -889,18 +892,36 @@
     await load();
   }
 
+  /** Shared form field: the claim cut-off day, with a live example of what it means. */
+  function cutoffField(value) {
+    return `<label>Claim cut-off day <span class="hint">(1–28; leave empty for none)</span>
+        <input name="cutoff_day" type="number" min="1" max="28" step="1" value="${value ?? ''}" placeholder="None" data-cutoff></label>
+      <p class="hint" style="margin-top:-6px" data-cutoff-hint>${cutoffHint(value)}</p>`;
+  }
+  function cutoffHint(v) {
+    const d = Number(v);
+    if (!Number.isInteger(d) || d < 1 || d > 28) return 'No cut-off: a claim becomes overdue after its claim month ends.';
+    return `Claims are due on day ${d} of the month before the claim month. Example: February claims are due ${d} January. Reminders go out by 3 days before.`;
+  }
+  function bindCutoffHint(root) {
+    const i = root.querySelector('[data-cutoff]');
+    if (i) i.addEventListener('input', () => { root.querySelector('[data-cutoff-hint]').textContent = cutoffHint(i.value); });
+  }
+
   function companyDialog(c = null) {
     openModal(modalFrame(c ? 'Edit company' : 'New company', `<label>Company name<input name="name" required maxlength="120" value="${esc(c ? c.name : '')}"></label>
       <label>User limit <span class="hint">(most active accounts, admins included; leave empty for no limit)</span>
         <input name="max_users" type="number" min="1" step="1" value="${c && c.max_users != null ? c.max_users : ''}" placeholder="No limit"></label>
-      <p class="hint" style="margin-top:-6px">The company's admins cannot add or re-enable users once the limit is reached. You can always add users here.</p>`,
+      <p class="hint" style="margin-top:-6px">The company's admins cannot add or re-enable users once the limit is reached. You can always add users here.</p>
+      ${cutoffField(c ? c.cutoff_day : null)}`,
       `<button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">${c ? 'Save' : 'Create'}</button>`),
     async (form) => {
-      const data = { name: form.name.value, max_users: form.max_users.value };
+      const data = { name: form.name.value, max_users: form.max_users.value, cutoff_day: form.cutoff_day.value };
       if (c) await api('PUT', `/api/admin/companies/${c.id}`, data);
       else await api('POST', '/api/admin/companies', data);
       modal.close(); toast(c ? 'Saved' : 'Company created'); refresh();
     });
+    bindCutoffHint($('#modal-body'));
   }
 
   function userDialog(u = null, companyId = '') {
@@ -944,6 +965,11 @@
           <div class="card"><div class="label">Seats left</div><div class="value">${limit == null ? '–' : Math.max(0, limit - company.active_count)}</div>
             <div class="sub">${esc(company.name)}</div></div>
         </div>
+        <form class="panel" data-cutoff-form>
+          <div class="panel-head"><h2>Claim cut-off</h2></div>
+          <div style="max-width:520px">${cutoffField(company.cutoff_day)}</div>
+          <button class="btn primary" type="submit">Save cut-off</button>
+        </form>
         ${full ? '<div class="note warn">Your company has reached its user limit. Disable an account to free a seat, or ask the system administrator to raise the limit.</div>' : ''}
         <div class="panel">
           ${users.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Claims</th><th>Status</th><th></th></tr></thead><tbody>
@@ -960,6 +986,12 @@
         </div>`;
       const n = $('[data-new]', main);
       if (n && !full) n.addEventListener('click', () => teamUserDialog());
+      const cf = $('[data-cutoff-form]', main);
+      bindCutoffHint(cf);
+      cf.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try { await api('PUT', '/api/team/company', { cutoff_day: cf.cutoff_day.value }); toast('Cut-off saved'); load(); } catch (err) { fail(err); }
+      });
       main.querySelectorAll('[data-tact]').forEach((b) => b.addEventListener('click', async () => {
         const u = users.find((x) => x.id === Number(b.dataset.uid));
         try {

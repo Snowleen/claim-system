@@ -1,19 +1,24 @@
 const { q } = require('./db');
-const { ym, nowStr, monthLabel, escapeHtml } = require('./util');
+const { ym, ymd, nowStr, monthLabel, dueDateFor, escapeHtml } = require('./util');
 const { ensureRecurringClaims, outstandingFor } = require('./claims-core');
 const { sendMail } = require('./mailer');
 
 const recipientOf = (u) => u.email || (u.username.includes('@') ? u.username : null);
 
-function buildEmail(user, items, period) {
+const dueLabel = (d) => new Date(`${d}T00:00:00`).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' });
+
+function buildEmail(user, items, period, cutoff) {
   const appUrl = (process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
   const total = items.reduce((s, c) => s + (c.amount || 0), 0);
   const cell = 'padding:6px 10px;border-bottom:1px solid #eee';
   const rows = items
     .map((c) => {
-      const tag = c.status === 'rejected' ? ' (rejected – please fix and resubmit)' : c.claim_month < period ? ' (overdue)' : '';
+      const due = dueDateFor(c.claim_month, cutoff);
+      const overdue = due ? ymd() > due : c.claim_month < period;
+      const tag = c.status === 'rejected' ? ' (rejected – please fix and resubmit)' : overdue ? ' (overdue)' : '';
       return `<tr><td style="${cell}">${escapeHtml(c.title)}${escapeHtml(tag)}</td>
         <td style="${cell}">${escapeHtml(monthLabel(c.claim_month))}</td>
+        ${cutoff ? `<td style="${cell}">${escapeHtml(dueLabel(due))}</td>` : ''}
         <td style="${cell};text-align:right">${c.amount != null ? 'RM ' + c.amount.toFixed(2) : '-'}</td></tr>`;
     })
     .join('');
@@ -22,15 +27,15 @@ function buildEmail(user, items, period) {
     <p>You have <b>${items.length}</b> claim(s) to submit for <b>${escapeHtml(monthLabel(period))}</b>:</p>
     <table style="border-collapse:collapse;min-width:420px">
       <thead><tr style="background:#f3f4f6"><th style="padding:6px 10px;text-align:left">Item</th>
-        <th style="padding:6px 10px;text-align:left">Claim month</th><th style="padding:6px 10px;text-align:right">Amount</th></tr></thead>
+        <th style="padding:6px 10px;text-align:left">Claim month</th>${cutoff ? '<th style="padding:6px 10px;text-align:left">Submit by</th>' : ''}<th style="padding:6px 10px;text-align:right">Amount</th></tr></thead>
       <tbody>${rows}</tbody>
-      <tfoot><tr><td colspan="2" style="padding:6px 10px"><b>Total</b></td>
+      <tfoot><tr><td colspan="${cutoff ? 3 : 2}" style="padding:6px 10px"><b>Total</b></td>
         <td style="padding:6px 10px;text-align:right"><b>RM ${total.toFixed(2)}</b></td></tr></tfoot>
     </table>
     <p><a href="${escapeHtml(appUrl)}">Open the claim system</a> to attach receipts and mark them submitted.</p></div>`;
   const text =
     `You have ${items.length} claim(s) to submit for ${monthLabel(period)}:\n` +
-    items.map((c) => `- ${c.title} (${c.claim_month})${c.amount != null ? ' RM ' + c.amount.toFixed(2) : ''}`).join('\n') +
+    items.map((c) => `- ${c.title} (${c.claim_month})${cutoff ? ', submit by ' + dueLabel(dueDateFor(c.claim_month, cutoff)) : ''}${c.amount != null ? ' RM ' + c.amount.toFixed(2) : ''}`).join('\n') +
     `\n\n${appUrl}`;
   return { subject: `Claim reminder: ${items.length} item(s) to submit for ${monthLabel(period)}`, html, text };
 }
@@ -38,10 +43,11 @@ function buildEmail(user, items, period) {
 async function sendReminder(user, period = ym()) {
   const to = recipientOf(user);
   if (!to) return { sent: false, reason: 'No email address on this account. Add one in Settings.' };
+  const cutoff = user.company_cutoff_day ?? null;
   await ensureRecurringClaims({ userId: user.id }, period);
-  const items = await outstandingFor(user.id, period);
+  const items = await outstandingFor(user.id, period, cutoff);
   if (!items.length) return { sent: false, reason: 'Nothing to claim, so no email was sent.', empty: true };
-  const r = await sendMail({ to, ...buildEmail(user, items, period) });
+  const r = await sendMail({ to, ...buildEmail(user, items, period, cutoff) });
   return { ...r, count: items.length, to };
 }
 
@@ -53,8 +59,10 @@ async function runReminders() {
   const now = new Date();
   const period = ym(now);
   const users = await q(
-    `SELECT u.* FROM users u LEFT JOIN companies c ON c.id = u.company_id
-     WHERE u.active = 1 AND u.reminders_enabled = 1 AND u.reminder_day <= ?
+    // With a company cut-off, the reminder goes out by 3 days before it, even if the user's own day is later.
+    `SELECT u.*, c.cutoff_day AS company_cutoff_day FROM users u LEFT JOIN companies c ON c.id = u.company_id
+     WHERE u.active = 1 AND u.reminders_enabled = 1
+       AND LEAST(u.reminder_day, CASE WHEN c.cutoff_day IS NULL THEN 99 ELSE GREATEST(1, c.cutoff_day - 3) END) <= ?
        AND (u.role = 'superadmin' OR c.active = 1)
        AND NOT EXISTS (SELECT 1 FROM reminder_log l WHERE l.user_id = u.id AND l.period = ?)`,
     [now.getDate(), period]

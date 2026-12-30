@@ -403,7 +403,7 @@ function mountRoutes(app, { requireAuth, wrap }) {
     const domain = lower(req.body.inbound_domain).replace(/^@/, '');
     const address = lower(req.body.inbound_address);
     if (domain && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) throw new HttpError(400, 'Domain should look like claims.yourcompany.com');
-    if (address && !isEmail(address)) throw new HttpError(400, 'Postmark inbound address should look like abc123@inbound.postmarkapp.com');
+    if (address && !isEmail(address)) throw new HttpError(400, 'Mailbox address should look like yourclaims@gmail.com or abc123@inbound.postmarkapp.com');
     await setSetting('inbound_domain', domain);
     await setSetting('inbound_address', address);
     res.json(systemOut(req, await getSettings()));
