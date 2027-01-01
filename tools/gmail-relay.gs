@@ -2,8 +2,9 @@
  * Gmail relay for the claim system's email capture (free alternative to Postmark).
  *
  * Runs inside the Gmail account that receives claim emails (e.g. shirleenclaim@gmail.com).
- * Every few minutes it sends each new email to the claim system's webhook, in the same
- * format Postmark uses, then marks the email as read.
+ * Every few minutes it sends each new email (from the last 3 days) to the claim system's webhook,
+ * in the same format Postmark uses. It remembers which emails it has sent, so opening or reading
+ * emails in this inbox does not stop them being picked up.
  *
  * Setup (once):
  *   1. Signed in as the claim Gmail account, open https://script.google.com -> New project.
@@ -19,6 +20,9 @@
 
 const WEBHOOK_URL = 'PASTE_YOUR_WEBHOOK_URL_HERE';
 const MAX_PER_RUN = 20;
+const LOOKBACK = 'newer_than:3d';
+const SEEN_KEY = 'sentMessageIds';
+const SEEN_KEEP = 400; // fits comfortably in one script property
 const MAX_TOTAL_ATTACHMENT_BYTES = 3 * 1024 * 1024; // Vercel accepts about 4.5 MB per request
 
 function setup() {
@@ -31,17 +35,23 @@ function relay() {
   if (!/^https:\/\/.+\/api\/inbound\/postmark\?secret=/.test(WEBHOOK_URL)) {
     throw new Error('Paste the webhook URL from the claim system into WEBHOOK_URL first.');
   }
-  const threads = GmailApp.search('is:unread in:inbox', 0, MAX_PER_RUN);
+  const props = PropertiesService.getScriptProperties();
+  const seen = JSON.parse(props.getProperty(SEEN_KEY) || '[]');
+  const seenSet = new Set(seen);
+  const threads = GmailApp.search(`in:inbox ${LOOKBACK}`, 0, 50);
   let done = 0;
   for (const thread of threads) {
     for (const msg of thread.getMessages()) {
-      if (!msg.isUnread() || done >= MAX_PER_RUN) continue;
+      if (done >= MAX_PER_RUN) break;
+      const id = msg.getId();
+      if (seenSet.has(id)) continue;
       const status = send(msg);
       // 2xx: processed. 4xx: will never work (e.g. too large), so do not retry. 5xx/network: retry next run.
-      if (status >= 200 && status < 500) msg.markRead();
+      if (status >= 200 && status < 500) { seen.push(id); seenSet.add(id); }
       done++;
     }
   }
+  props.setProperty(SEEN_KEY, JSON.stringify(seen.slice(-SEEN_KEEP)));
 }
 
 function send(msg) {

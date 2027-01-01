@@ -46,8 +46,8 @@ Emails reach the claim system in one of two ways.
 3. Signed in as the claims Gmail account, open [script.google.com](https://script.google.com) → **New project**,
    paste in [`tools/gmail-relay.gs`](tools/gmail-relay.gs), and put the webhook URL in `WEBHOOK_URL`.
 4. Choose `setup` in the function list and click **Run**, then allow access. It sends new emails to the
-   claim system every 5 minutes and marks them as read. Do not read emails in that inbox by hand
-   before the script picks them up, and check its Spam folder now and then ("Not spam" moves them back).
+   claim system every 5 minutes (opening emails there does no harm). Check its Spam folder now and
+   then ("Not spam" moves them back).
 5. Continue with step 5 below.
 
 **Option B: Postmark (paid plan for inbound)**
